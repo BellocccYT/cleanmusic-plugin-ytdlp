@@ -1,0 +1,6 @@
+# Nur lokal: alte Sicherungen, Pakete und private Notizen
+*.bak
+*.zip
+ANLEITUNG.md
+LEGAL-yt-dlp.md
+RECHTLICHER-HINWEIS.md
