@@ -42,6 +42,24 @@ Die SHA-256-Prüfsumme jeder Datei steht auf der Release-Seite.
 
 Empfohlen: CleanMusic 2.x – [Download](https://bellocccyt.github.io/cleanmusic/).
 
+## Klangqualität & YouTube Premium (ab 1.7.0)
+
+In der Plugin-Karte unter *Einstellungen → Plugins*:
+
+- **Audio-Qualität:** „Beste – Opus bevorzugt“ (Standard) nimmt die beste freie Fassung. Opus klingt bei
+  gleicher Bitrate besser als AAC; meist sind es 130–160 kbps. „AAC/m4a“ verhält sich wie bis 1.6.
+- **YouTube Premium (optional, Standard aus):** Mit Cookies deines **eigenen** Premium-Kontos holt
+  yt-dlp die Premium-Audiospur von YouTube Music (bis ca. 256 kbps).
+  - *Cookies aus Firefox:* in Firefox bei music.youtube.com angemeldet sein.
+  - *cookies.txt:* Chrome/Edge sperren das direkte Auslesen unter Windows. Exportiere dort eine
+    `cookies.txt` (Netscape-Format) von music.youtube.com und wähle sie mit „cookies.txt wählen …“.
+  - Die Plugin-Karte zeigt nach dem ersten Titel, ob wirklich Premium-Audio ankam.
+
+> [!CAUTION]
+> Cookies sind so geheim wie dein Passwort. Die Datei bleibt auf deinem PC; yt-dlp bekommt je Abruf eine
+> Kopie, die danach gelöscht wird. YouTube kann Abrufe mit Cookies erkennen und Konto oder IP
+> einschränken – nutze das nur, wenn du das Risiko für dein Konto in Kauf nimmst.
+
 ## Tipps
 
 - **Schneller laden:** `python -m pip install -U yt-dlp` – startet etwa doppelt so schnell,
@@ -58,7 +76,7 @@ Empfohlen: CleanMusic 2.x – [Download](https://bellocccyt.github.io/cleanmusic
 - Ab 1.6.0 nennt das Plugin Codec und Bitrate des Streams und alle Audio-Fassungen eines Videos
   (z. B. Opus 46/61/129 kbps, AAC 49/130 kbps). CleanMusic ab 2.17 zeigt damit die Qualität an und
   lässt dich die Fassung wählen – ältere CleanMusic-Versionen ignorieren die Angaben einfach.
-- CleanMusic-Plugin-API v1, eine einzige Datei ohne Abhängigkeiten.
+- CleanMusic-Plugin-API v2 (ab 1.7.0, für die Einstellungsfelder), eine einzige Datei ohne Abhängigkeiten.
 
 ## Lizenz
 
@@ -86,6 +104,12 @@ YouTube playlists by link.
 **Install:** `winget install yt-dlp.yt-dlp` (brings Deno and FFmpeg) → CleanMusic *Settings → Plugins →
 “Add plugin file …”* → pick `ytdlp.js` → turn it on and confirm the prompt. The plugin's own buttons are
 German: „Erneut suchen“ (search again) and „yt-dlp-Datei wählen …“ (choose yt-dlp file).
+
+**Quality (1.7.0):** in the plugin card, “Audio-Qualität” prefers Opus (best free quality, usually
+130–160 kbps). Optional and off by default: “YouTube Premium” uses cookies of your **own** Premium
+account (Firefox or an exported `cookies.txt` from music.youtube.com) for the premium audio track
+(up to about 256 kbps). Cookies are as secret as your password, and YouTube may restrict accounts or
+IPs that fetch with cookies – at your own risk.
 
 Since 1.6.0 the plugin reports codec and bit rate of the stream and every audio version of a video;
 CleanMusic 2.17 and later shows the quality and lets you pick a version (older versions ignore it).

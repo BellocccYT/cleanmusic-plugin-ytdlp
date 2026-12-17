@@ -17,6 +17,10 @@
  *   - resolve a direct audio stream URL for in-app playback,
  *   - read a YouTube mix for recommendations.
  *
+ * Optional (1.7.0, off by default): the user's own YouTube Premium cookies
+ * (Firefox or an exported cookies.txt) for the premium audio formats. The
+ * cookies never leave the PC; yt-dlp gets a private copy per run.
+ *
  * Nothing is written to disk: yt-dlp only prints metadata (-J), the
  * audio is streamed by CleanMusic's <audio> element like any other URL.
  * Every call uses execFile with an argument array (no shell).
@@ -31,12 +35,58 @@ const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const IS_WIN = process.platform === 'win32';
 const BIN_NAMES = IS_WIN ? ['yt-dlp.exe'] : ['yt-dlp'];
 
-// Direct HTTPS audio first; HLS/DASH manifests can't go into <audio>.
-const AUDIO_FORMAT = [
-  'bestaudio[ext=m4a][protocol=https]',
-  'bestaudio[protocol=https]',
-  'best[protocol=https][acodec!=none]',
-].join('/');
+// Direct HTTPS audio only; HLS/DASH manifests can't go into <audio>.
+// 1.7.0: "best" lets yt-dlp pick the highest audio quality – Opus (~130–160
+// kbps) before AAC, and with cookies of a YouTube Premium account the premium
+// formats (up to ~256 kbps). "aac" keeps the m4a choice of 1.6 and earlier.
+const AUDIO_FORMATS = {
+  best: ['bestaudio[protocol=https]', 'bestaudio[ext=m4a][protocol=https]', 'best[protocol=https][acodec!=none]'].join('/'),
+  aac: ['bestaudio[ext=m4a][protocol=https]', 'bestaudio[protocol=https]', 'best[protocol=https][acodec!=none]'].join('/'),
+};
+const COOKIE_MODES = ['off', 'firefox', 'file'];
+let prefs = { quality: 'best', cookies: 'off' };
+let cookiesFile = null;     // cookies.txt chosen via "cookies.txt wählen …", persisted by main.js
+let lastPremium = null;     // { at, premium, bitrate, id } of the last resolved stream
+
+function audioFormat() {
+  return AUDIO_FORMATS[prefs.quality] || AUDIO_FORMATS.best;
+}
+
+function cookiesActive() {
+  if (prefs.cookies === 'firefox') return true;
+  return prefs.cookies === 'file' && Boolean(cookiesFile) && fs.existsSync(cookiesFile);
+}
+
+// Premium audio comes from YouTube Music; the video ID is the same there.
+function watchUrl(id) {
+  return cookiesActive() ? `https://music.youtube.com/watch?v=${id}` : `https://www.youtube.com/watch?v=${id}`;
+}
+
+// yt-dlp writes the cookie jar back when it exits. Each run gets its own
+// private copy, so parallel runs never write over the user's file or each
+// other; the copy is deleted right after the run.
+function withCookies(task) {
+  if (!cookiesActive()) return task([]);
+  if (prefs.cookies === 'firefox') return task(['--cookies-from-browser', 'firefox']);
+  const copy = path.join(os.tmpdir(), `cm-ytdlp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
+  fs.copyFileSync(cookiesFile, copy);
+  try {
+    fs.chmodSync(copy, 0o600);
+  } catch {
+    /* Windows ignores the mode */
+  }
+  return Promise.resolve(task(['--cookies', copy])).finally(() => {
+    fs.rm(copy, { force: true }, () => {});
+  });
+}
+
+function applySettings(values) {
+  const next = values || {};
+  const quality = AUDIO_FORMATS[next.quality] ? next.quality : 'best';
+  const cookies = COOKIE_MODES.includes(next.cookies) ? next.cookies : 'off';
+  if (quality !== prefs.quality || cookies !== prefs.cookies) streamCache.clear();
+  prefs = { quality, cookies };
+}
 
 const BASE_ARGS = ['--no-warnings', '--no-progress', '--socket-timeout', '15'];
 
@@ -432,26 +482,32 @@ function flushInfo() {
 
 async function runInfoBatch(batch) {
   const waiting = new Map(batch);
-  const args = [
-    '-j',
-    '--no-playlist',
-    '--ignore-errors',
-    '-f',
-    AUDIO_FORMAT,
-    '--extractor-args',
-    'youtube:skip=hls,translated_subs',
-    '--',
-    ...batch.map(([id]) => `https://www.youtube.com/watch?v=${id}`),
-  ];
   let failure = null;
   try {
-    await runLines(args, 60000 + batch.length * 30000, (line) => {
-      const info = JSON.parse(line);
-      const entry = waiting.get(info && info.id);
-      if (!entry) return;
-      waiting.delete(info.id);
-      entry.resolve(info);
-    });
+    await withCookies((cookieArgs) =>
+      runLines(
+        [
+          '-j',
+          '--no-playlist',
+          '--ignore-errors',
+          ...cookieArgs,
+          '-f',
+          audioFormat(),
+          '--extractor-args',
+          'youtube:skip=hls,translated_subs',
+          '--',
+          ...batch.map(([id]) => watchUrl(id)),
+        ],
+        60000 + batch.length * 30000,
+        (line) => {
+          const info = JSON.parse(line);
+          const entry = waiting.get(info && info.id);
+          if (!entry) return;
+          waiting.delete(info.id);
+          entry.resolve(info);
+        }
+      )
+    );
   } catch (error) {
     failure = error;
   }
@@ -715,21 +771,9 @@ async function resolve(id, force = false) {
 
     // Some signed media URLs only accept requests that look like a normal
     // YouTube client. CleanMusic applies these headers to the <audio> request.
-    const headers = { Referer: 'https://www.youtube.com/', Origin: 'https://www.youtube.com' };
+    const site = cookiesActive() ? 'https://music.youtube.com' : 'https://www.youtube.com';
+    const headers = { Referer: `${site}/`, Origin: site };
     if (userAgent) headers['User-Agent'] = userAgent;
-
-    // Keep one or two alternate audio URLs: if the first format is rejected or
-    // unsupported, CleanMusic can try the next one without re-running yt-dlp.
-    const alternates = [];
-    const addAlternate = (format) => {
-      const candidate = format && format.url;
-      if (!candidate || !/^https:\/\//i.test(candidate) || candidate === url) return;
-      if (!alternates.includes(candidate)) alternates.push(candidate);
-    };
-    (Array.isArray(info.requested_formats) ? info.requested_formats : []).forEach(addAlternate);
-    (Array.isArray(info.formats) ? info.formats : [])
-      .filter((format) => format && format.acodec !== 'none' && (!format.vcodec || format.vcodec === 'none'))
-      .forEach(addAlternate);
 
     // 1.6.0: the audio-only versions with their quality. CleanMusic shows the
     // bit rate and lets the user pick one ("Qualität"). Only direct HTTPS
@@ -770,13 +814,32 @@ async function resolve(id, force = false) {
       });
     variants.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
 
+    // Alternate URLs if the first one is rejected: the next best versions
+    // first (1.7.0 – before, the worst came first), then anything audio.
+    const alternates = [];
+    const addAlternate = (candidate) => {
+      if (!candidate || !/^https:\/\//i.test(candidate) || candidate === url) return;
+      if (!alternates.includes(candidate)) alternates.push(candidate);
+    };
+    variants.forEach((item) => addAlternate(item.url));
+    (Array.isArray(info.requested_formats) ? info.requested_formats : []).forEach((format) => addAlternate(format && format.url));
+    formats
+      .filter((format) => format && format.acodec !== 'none' && (!format.vcodec || format.vcodec === 'none'))
+      .forEach((format) => addAlternate(format.url));
+
+    // Premium audio (YouTube Music, Premium account): 141 (AAC 256), 774
+    // (Opus ~256) or anything above 200 kbps.
+    const quality = qualityOf(chosen);
+    const premium = /^(141|774)(-|$)/.test(String(chosen.format_id || '')) || (quality.bitrate || 0) > 200;
+    lastPremium = { at: Date.now(), premium, bitrate: quality.bitrate || 0, id: String(chosen.format_id || '') };
+
     const parsed = splitArtistTitle(info.title, info.channel || info.uploader);
     const result = {
       id,
       url,
       headers,
       alternates: alternates.slice(0, 3),
-      ...qualityOf(chosen),
+      ...quality,
       variants: variants.length > 1 ? variants.slice(0, 8) : [],
       expires: expiryOf(url),
       duration: Number(info.duration) || 0,
@@ -787,7 +850,7 @@ async function resolve(id, force = false) {
         parsed.artist ||
         '',
       artwork: thumbnailFor(id),
-      format: [info.ext, info.acodec, info.abr ? `${Math.round(info.abr)} kbps` : '']
+      format: [chosen.ext || info.ext, chosen.acodec || info.acodec, quality.bitrate ? `${quality.bitrate} kbps` : '', premium ? 'Premium' : '']
         .filter(Boolean)
         .join(' · '),
       warm: false,
@@ -994,11 +1057,62 @@ function withRef(stream) {
   return Object.assign({}, stream, { refId: stream.id });
 }
 
+function qualityStatus() {
+  const parts = [prefs.quality === 'aac' ? 'AAC/m4a' : 'beste Qualität (Opus bevorzugt)'];
+  if (prefs.cookies === 'firefox') parts.push('Premium-Cookies aus Firefox');
+  if (prefs.cookies === 'file') parts.push(cookiesActive() ? 'Premium-Cookies aus cookies.txt' : 'cookies.txt fehlt – „cookies.txt wählen …“');
+  return parts.join(' · ');
+}
+
+function premiumStatus() {
+  if (!cookiesActive() || !lastPremium) return '';
+  if (lastPremium.premium) return ` · Premium-Audio aktiv (zuletzt ${lastPremium.bitrate} kbps)`;
+  return ' · Zuletzt kein Premium-Audio – Premium-Konto, Anmeldung bei YouTube Music und Cookies prüfen';
+}
+
 module.exports = {
-  apiVersion: 1,
+  apiVersion: 2,
   id: 'ytdlp',
   name: 'yt-dlp',
-  version: '1.6.0',
+  version: '1.7.0',
+
+  // 1.7.0: quality and optional YouTube Premium with the user's own cookies.
+  settings: [
+    {
+      id: 'quality',
+      type: 'select',
+      label: 'Audio-Qualität',
+      default: 'best',
+      options: [
+        { value: 'best', label: 'Beste – Opus bevorzugt (ca. 130–160 kbps)' },
+        { value: 'aac', label: 'AAC/m4a wie bis 1.6 (ca. 130 kbps)' },
+      ],
+      help:
+        'Opus klingt bei gleicher Bitrate besser als AAC. Spielt ein Titel nicht, versucht CleanMusic ' +
+        'automatisch die nächste Fassung; sonst hier auf AAC stellen.',
+    },
+    {
+      id: 'cookies',
+      type: 'select',
+      label: 'YouTube Premium (bis ca. 256 kbps)',
+      default: 'off',
+      options: [
+        { value: 'off', label: 'Aus' },
+        { value: 'firefox', label: 'Cookies aus Firefox' },
+        { value: 'file', label: 'cookies.txt (über „cookies.txt wählen …“)' },
+      ],
+      help:
+        'Nur mit deinem eigenen YouTube-Premium-Konto, in Firefox bzw. beim Export bei music.youtube.com ' +
+        'angemeldet. Chrome/Edge sperren das Auslesen unter Windows – dort eine cookies.txt exportieren. ' +
+        'Cookies sind so geheim wie dein Passwort: Die Datei bleibt bei dir, yt-dlp bekommt je Abruf eine ' +
+        'Kopie, die danach gelöscht wird. Risiko: YouTube kann Abrufe mit Cookies erkennen und Konto oder ' +
+        'IP einschränken. Auf eigene Verantwortung.',
+    },
+  ],
+
+  async onSettings(values) {
+    applySettings(values);
+  },
   description:
     'Sucht auf YouTube und spielt volle Titel über ein lokal installiertes yt-dlp ab. ' +
     'Gleicht auf Wunsch Apple-Music-/Deezer-Vorschauen mit dem passenden Upload ab. ' +
@@ -1013,19 +1127,25 @@ module.exports = {
     'enthalten – dieses Plugin ruft nur das yt-dlp auf, das du selbst installiert hast. YouTube ' +
     'erlaubt in seinen Nutzungsbedingungen keinen Zugriff über Drittprogramme wie yt-dlp. ' +
     'Streams werden nicht gespeichert; heruntergeladen wird nur, was YouTube selbst als ' +
-    'Creative Commons kennzeichnet (Cutter-Modus). Kein offizieller Teil von CleanMusic.',
+    'Creative Commons kennzeichnet (Cutter-Modus). Die optionale Premium-Funktion nutzt Cookies ' +
+    'deines eigenen YouTube-Kontos – ebenfalls auf eigenes Risiko. Kein offizieller Teil von CleanMusic.',
   links: [{ label: 'yt-dlp installieren', url: 'https://github.com/yt-dlp/yt-dlp/wiki/Installation' }],
   actions: [
     { id: 'refresh', label: 'Erneut suchen' },
     { id: 'pick', label: 'yt-dlp-Datei wählen …' },
     { id: 'reset', label: 'Eigenen Pfad entfernen', when: 'custom' },
+    { id: 'pickCookies', label: 'cookies.txt wählen …' },
+    { id: 'cookiesReset', label: 'cookies.txt entfernen', when: 'cookiesFile' },
   ],
 
   async setup(ctx) {
     context = ctx;
     if (typeof ctx.userAgent === 'string') userAgent = ctx.userAgent;
     if (typeof ctx.fetch === 'function') fetchImpl = ctx.fetch;
-    setCustomPath(ctx.config.get().customPath || null);
+    const config = ctx.config.get();
+    setCustomPath(config.customPath || null);
+    cookiesFile = typeof config.cookiesFile === 'string' && config.cookiesFile ? config.cookiesFile : null;
+    if (ctx.settings && typeof ctx.settings.get === 'function') applySettings(ctx.settings.get());
   },
 
   async status(refresh) {
@@ -1039,15 +1159,15 @@ module.exports = {
       return {
         ready: true,
         text: `yt-dlp ${current.version}${current.custom ? ' · eigener Pfad' : ''}${fast ? ' · schneller Start (Python)' : ''}`,
-        detail: `${current.path || 'Python-Modul yt_dlp'}${tip}`,
-        flags: { custom: current.custom },
+        detail: `${current.path || 'Python-Modul yt_dlp'}${tip} · ${qualityStatus()}${premiumStatus()}`,
+        flags: { custom: current.custom, cookiesFile: Boolean(cookiesFile) },
       };
     }
     return {
       ready: false,
       text: 'yt-dlp nicht gefunden',
       detail: current.error || 'yt-dlp installieren und dann „Erneut suchen“.',
-      flags: { custom: Boolean(customPath) },
+      flags: { custom: Boolean(customPath), cookiesFile: Boolean(cookiesFile) },
     };
   },
 
@@ -1074,6 +1194,33 @@ module.exports = {
       context.config.set({ customPath: null });
       setCustomPath(null);
       await detect(true);
+      return {};
+    }
+
+    if (action === 'pickCookies') {
+      const file = await context.pickFile({
+        title: 'cookies.txt auswählen (Netscape-Format)',
+        filters: [{ name: 'cookies.txt', extensions: ['txt'] }],
+      });
+      if (!file) return {};
+      const fd = fs.openSync(file, 'r');
+      const buffer = Buffer.alloc(65536);
+      const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      fs.closeSync(fd);
+      const head = buffer.subarray(0, read).toString('utf8');
+      if (!/^(# (Netscape )?HTTP Cookie File|\.?[a-z0-9.-]+\t(TRUE|FALSE)\t)/im.test(head) || !/youtube\.com\t/i.test(head)) {
+        throw new Error('Das ist keine cookies.txt mit YouTube-Cookies (Netscape-Format, exportiert bei music.youtube.com).');
+      }
+      context.config.set({ cookiesFile: file });
+      cookiesFile = file;
+      streamCache.clear();
+      return { message: 'cookies.txt übernommen – unter „YouTube Premium“ jetzt „cookies.txt“ wählen.' };
+    }
+
+    if (action === 'cookiesReset') {
+      context.config.set({ cookiesFile: null });
+      cookiesFile = null;
+      streamCache.clear();
       return {};
     }
 
