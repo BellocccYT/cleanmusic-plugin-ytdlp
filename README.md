@@ -54,6 +54,10 @@ In der Plugin-Karte unter *Einstellungen → Plugins*:
   - *cookies.txt:* Chrome/Edge sperren das direkte Auslesen unter Windows. Exportiere dort eine
     `cookies.txt` (Netscape-Format) von music.youtube.com und wähle sie mit „cookies.txt wählen …“.
   - Die Plugin-Karte zeigt nach dem ersten Titel, ob wirklich Premium-Audio ankam.
+  - **„Premium-Abruf fehlgeschlagen … yt-dlp aktualisieren“:** Angemeldete Abrufe brauchen den aktuellen
+    JavaScript-Löser von yt-dlp. Aktualisieren mit `winget upgrade yt-dlp.yt-dlp` und – falls du das
+    Python-Modul nutzt – `python -m pip install -U "yt-dlp[default]"`, dann in der Plugin-Karte „Erneut suchen“.
+    Bis dahin laufen die Titel ab 1.7.1 automatisch ohne Premium weiter.
 
 > [!CAUTION]
 > Cookies sind so geheim wie dein Passwort. Die Datei bleibt auf deinem PC; yt-dlp bekommt je Abruf eine
@@ -109,7 +113,7 @@ German: „Erneut suchen“ (search again) and „yt-dlp-Datei wählen …“ (c
 130–160 kbps). Optional and off by default: “YouTube Premium” uses cookies of your **own** Premium
 account (Firefox or an exported `cookies.txt` from music.youtube.com) for the premium audio track
 (up to about 256 kbps). Cookies are as secret as your password, and YouTube may restrict accounts or
-IPs that fetch with cookies – at your own risk.
+IPs that fetch with cookies – at your own risk. If the card says “Premium-Abruf fehlgeschlagen … yt-dlp aktualisieren”, update yt-dlp (`winget upgrade yt-dlp.yt-dlp`, and `python -m pip install -U "yt-dlp[default]"` for the Python module) and press “Erneut suchen”; until then titles play without Premium.
 
 Since 1.6.0 the plugin reports codec and bit rate of the stream and every audio version of a video;
 CleanMusic 2.17 and later shows the quality and lets you pick a version (older versions ignore it).

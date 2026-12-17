@@ -44,6 +44,7 @@ const AUDIO_FORMATS = {
   aac: ['bestaudio[ext=m4a][protocol=https]', 'bestaudio[protocol=https]', 'best[protocol=https][acodec!=none]'].join('/'),
 };
 const COOKIE_MODES = ['off', 'firefox', 'file'];
+const PREMIUM_PAUSE_MS = 10 * 60 * 1000;
 let prefs = { quality: 'best', cookies: 'off' };
 let cookiesFile = null;     // cookies.txt chosen via "cookies.txt wählen …", persisted by main.js
 let lastPremium = null;     // { at, premium, bitrate, id } of the last resolved stream
@@ -84,7 +85,10 @@ function applySettings(values) {
   const next = values || {};
   const quality = AUDIO_FORMATS[next.quality] ? next.quality : 'best';
   const cookies = COOKIE_MODES.includes(next.cookies) ? next.cookies : 'off';
-  if (quality !== prefs.quality || cookies !== prefs.cookies) streamCache.clear();
+  if (quality !== prefs.quality || cookies !== prefs.cookies) {
+    streamCache.clear();
+    lastPremium = null;
+  }
   prefs = { quality, cookies };
 }
 
@@ -432,6 +436,7 @@ function spawnLines(bin, args, timeoutMs, onLine) {
       }
       const error = stderrError(stderr, killed ? 'yt-dlp hat zu lange gebraucht' : `yt-dlp beendet mit Code ${code}`);
       error.lines = lines;
+      error.stderr = stderr;
       rejectRun(error);
     });
   });
@@ -480,36 +485,64 @@ function flushInfo() {
   if (batch.length) runInfoBatch(batch).catch(() => {});
 }
 
-async function runInfoBatch(batch) {
+// Why a fetch with cookies failed, in words for the plugin card.
+function premiumFailure(error) {
+  const text = `${(error && error.stderr) || ''}\n${(error && error.message) || ''}`;
+  // With --no-warnings only "Requested format is not available" is left: signed
+  // in, that almost always means the JS challenge was not solved.
+  if (/challenge|signature solving|javascript runtime|\bEJS\b|deno|requested format is not available|only images/i.test(text)) {
+    return 'yt-dlp kann YouTubes Prüfung für angemeldete Abrufe nicht lösen – yt-dlp aktualisieren';
+  }
+  if (/could not (find|copy|open)[^\n]*cookie|cookies? database|failed to decrypt|permission denied/i.test(text)) {
+    return prefs.cookies === 'firefox' ? 'Firefox-Cookies nicht lesbar' : 'cookies.txt nicht lesbar';
+  }
+  if (/sign in to confirm|no longer valid|rotated|login required|log in/i.test(text)) {
+    return 'Anmeldung abgelaufen – bei music.youtube.com neu anmelden bzw. cookies.txt neu exportieren';
+  }
+  return 'Abruf mit Cookies fehlgeschlagen';
+}
+
+async function runInfoBatch(batch, plain = false) {
   const waiting = new Map(batch);
+  // After a failed signed-in fetch, skip Premium for 10 minutes so every
+  // title does not wait for the same failure ("Erneut suchen" tries again).
+  const paused = Boolean(lastPremium && lastPremium.failed && Date.now() - lastPremium.at < PREMIUM_PAUSE_MS);
+  const signedIn = !plain && cookiesActive() && !paused;
   let failure = null;
-  try {
-    await withCookies((cookieArgs) =>
-      runLines(
-        [
-          '-j',
-          '--no-playlist',
-          '--ignore-errors',
-          ...cookieArgs,
-          '-f',
-          audioFormat(),
-          '--extractor-args',
-          'youtube:skip=hls,translated_subs',
-          '--',
-          ...batch.map(([id]) => watchUrl(id)),
-        ],
-        60000 + batch.length * 30000,
-        (line) => {
-          const info = JSON.parse(line);
-          const entry = waiting.get(info && info.id);
-          if (!entry) return;
-          waiting.delete(info.id);
-          entry.resolve(info);
-        }
-      )
+  const run = (cookieArgs) =>
+    runLines(
+      [
+        '-j',
+        '--no-playlist',
+        '--ignore-errors',
+        ...cookieArgs,
+        '-f',
+        audioFormat(),
+        '--extractor-args',
+        'youtube:skip=hls,translated_subs',
+        '--',
+        ...batch.map(([id]) => (signedIn ? watchUrl(id) : `https://www.youtube.com/watch?v=${id}`)),
+      ],
+      60000 + batch.length * 30000,
+      (line) => {
+        const info = JSON.parse(line);
+        const entry = waiting.get(info && info.id);
+        if (!entry) return;
+        waiting.delete(info.id);
+        info.cmSignedIn = signedIn;
+        entry.resolve(info);
+      }
     );
+  try {
+    await (signedIn ? withCookies(run) : run([]));
   } catch (error) {
     failure = error;
+  }
+  // 1.7.1: if the signed-in fetch gives no audio (outdated yt-dlp, expired
+  // login, unreadable cookies), the same videos play without Premium.
+  if (signedIn && waiting.size) {
+    lastPremium = { at: Date.now(), premium: false, failed: true, reason: premiumFailure(failure), bitrate: 0, id: '' };
+    return runInfoBatch(Array.from(waiting.entries()), true);
   }
   for (const entry of waiting.values()) entry.reject(failure || new Error('Kein direkt abspielbarer Audio-Stream gefunden'));
 }
@@ -771,7 +804,7 @@ async function resolve(id, force = false) {
 
     // Some signed media URLs only accept requests that look like a normal
     // YouTube client. CleanMusic applies these headers to the <audio> request.
-    const site = cookiesActive() ? 'https://music.youtube.com' : 'https://www.youtube.com';
+    const site = info.cmSignedIn ? 'https://music.youtube.com' : 'https://www.youtube.com';
     const headers = { Referer: `${site}/`, Origin: site };
     if (userAgent) headers['User-Agent'] = userAgent;
 
@@ -831,7 +864,7 @@ async function resolve(id, force = false) {
     // (Opus ~256) or anything above 200 kbps.
     const quality = qualityOf(chosen);
     const premium = /^(141|774)(-|$)/.test(String(chosen.format_id || '')) || (quality.bitrate || 0) > 200;
-    lastPremium = { at: Date.now(), premium, bitrate: quality.bitrate || 0, id: String(chosen.format_id || '') };
+    if (info.cmSignedIn) lastPremium = { at: Date.now(), premium, bitrate: quality.bitrate || 0, id: String(chosen.format_id || '') };
 
     const parsed = splitArtistTitle(info.title, info.channel || info.uploader);
     const result = {
@@ -1066,6 +1099,9 @@ function qualityStatus() {
 
 function premiumStatus() {
   if (!cookiesActive() || !lastPremium) return '';
+  if (lastPremium.failed) {
+    return ` · Premium-Abruf fehlgeschlagen: ${lastPremium.reason} – Titel laufen solange ohne Premium (neuer Versuch nach „Erneut suchen“ oder in 10 Minuten)`;
+  }
   if (lastPremium.premium) return ` · Premium-Audio aktiv (zuletzt ${lastPremium.bitrate} kbps)`;
   return ' · Zuletzt kein Premium-Audio – Premium-Konto, Anmeldung bei YouTube Music und Cookies prüfen';
 }
@@ -1074,7 +1110,7 @@ module.exports = {
   apiVersion: 2,
   id: 'ytdlp',
   name: 'yt-dlp',
-  version: '1.7.0',
+  version: '1.7.1',
 
   // 1.7.0: quality and optional YouTube Premium with the user's own cookies.
   settings: [
@@ -1173,6 +1209,7 @@ module.exports = {
 
   async runAction(action) {
     if (action === 'refresh') {
+      lastPremium = null;
       await detect(true);
       return {};
     }
@@ -1213,6 +1250,7 @@ module.exports = {
       }
       context.config.set({ cookiesFile: file });
       cookiesFile = file;
+      lastPremium = null;
       streamCache.clear();
       return { message: 'cookies.txt übernommen – unter „YouTube Premium“ jetzt „cookies.txt“ wählen.' };
     }
