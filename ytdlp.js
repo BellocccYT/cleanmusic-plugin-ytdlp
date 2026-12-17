@@ -731,12 +731,53 @@ async function resolve(id, force = false) {
       .filter((format) => format && format.acodec !== 'none' && (!format.vcodec || format.vcodec === 'none'))
       .forEach(addAlternate);
 
+    // 1.6.0: the audio-only versions with their quality. CleanMusic shows the
+    // bit rate and lets the user pick one ("Qualität"). Only direct HTTPS
+    // formats in the language of the chosen one, no DRC duplicates.
+    const formats = Array.isArray(info.formats) ? info.formats : [];
+    const chosen =
+      formats.find((format) => format && format.url === url) ||
+      (Array.isArray(info.requested_formats) ? info.requested_formats.find((format) => format && format.url === url) : null) ||
+      info;
+    const qualityOf = (format) => {
+      const out = {};
+      const codec = String(format.acodec || '').split('.')[0].toLowerCase();
+      if (codec && codec !== 'none') out.codec = codec;
+      const bitrate = Math.round(Number(format.abr) || 0);
+      if (bitrate > 0) out.bitrate = bitrate;
+      const rate = Math.round(Number(format.asr) || 0);
+      if (rate > 0) out.sampleRate = rate;
+      const channels = Math.round(Number(format.audio_channels) || 0);
+      if (channels > 0) out.channels = channels;
+      return out;
+    };
+    const variants = [];
+    formats
+      .filter(
+        (format) =>
+          format &&
+          format.acodec &&
+          format.acodec !== 'none' &&
+          (!format.vcodec || format.vcodec === 'none') &&
+          /^https:\/\//i.test(String(format.url || '')) &&
+          (!format.protocol || format.protocol === 'https') &&
+          !/drc/i.test(String(format.format_id || '')) &&
+          (!chosen.language || !format.language || format.language === chosen.language)
+      )
+      .forEach((format) => {
+        if (variants.some((item) => item.url === format.url)) return;
+        variants.push({ url: format.url, id: String(format.format_id || '').slice(0, 24), ...qualityOf(format) });
+      });
+    variants.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+
     const parsed = splitArtistTitle(info.title, info.channel || info.uploader);
     const result = {
       id,
       url,
       headers,
       alternates: alternates.slice(0, 3),
+      ...qualityOf(chosen),
+      variants: variants.length > 1 ? variants.slice(0, 8) : [],
       expires: expiryOf(url),
       duration: Number(info.duration) || 0,
       title: info.track || parsed.title || info.title || '',
@@ -957,7 +998,7 @@ module.exports = {
   apiVersion: 1,
   id: 'ytdlp',
   name: 'yt-dlp',
-  version: '1.5.1',
+  version: '1.6.0',
   description:
     'Sucht auf YouTube und spielt volle Titel über ein lokal installiertes yt-dlp ab. ' +
     'Gleicht auf Wunsch Apple-Music-/Deezer-Vorschauen mit dem passenden Upload ab. ' +

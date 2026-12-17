@@ -55,6 +55,9 @@ Empfohlen: CleanMusic 2.x – [Download](https://bellocccyt.github.io/cleanmusic
 - yt-dlp liefert nur Metadaten und die Audio-Adresse; CleanMusic streamt sie wie jede andere URL.
   Auf die Festplatte wird nichts geschrieben – außer beim Cutter-Download von Videos, die YouTube als
   Creative Commons kennzeichnet (mit Credit-Datei).
+- Ab 1.6.0 nennt das Plugin Codec und Bitrate des Streams und alle Audio-Fassungen eines Videos
+  (z. B. Opus 46/61/129 kbps, AAC 49/130 kbps). CleanMusic ab 2.17 zeigt damit die Qualität an und
+  lässt dich die Fassung wählen – ältere CleanMusic-Versionen ignorieren die Angaben einfach.
 - CleanMusic-Plugin-API v1, eine einzige Datei ohne Abhängigkeiten.
 
 ## Lizenz
@@ -83,6 +86,9 @@ YouTube playlists by link.
 **Install:** `winget install yt-dlp.yt-dlp` (brings Deno and FFmpeg) → CleanMusic *Settings → Plugins →
 “Add plugin file …”* → pick `ytdlp.js` → turn it on and confirm the prompt. The plugin's own buttons are
 German: „Erneut suchen“ (search again) and „yt-dlp-Datei wählen …“ (choose yt-dlp file).
+
+Since 1.6.0 the plugin reports codec and bit rate of the stream and every audio version of a video;
+CleanMusic 2.17 and later shows the quality and lets you pick a version (older versions ignore it).
 
 **[Download the latest release](https://github.com/BellocccYT/cleanmusic-plugin-ytdlp/releases/latest)** –
 only from here; the SHA-256 of every file is shown on the release page.
